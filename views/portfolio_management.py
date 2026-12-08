@@ -669,10 +669,12 @@ for i, port_name in enumerate(portfolio_names):
                     key=f"input_{sip_months_key}"
                 )
 
-        col_ctrl1, col_ctrl2 = st.columns([1.5, 1])
+        col_ctrl1, col_ctrl2, col_ctrl3 = st.columns([1, 1, 1])
         with col_ctrl1:
             show_only_inflow = st.checkbox("Show only Inflow Instruments", key=f"show_inflow_{port_name}")
         with col_ctrl2:
+            show_only_zero_qty = st.checkbox("Show Qty = 0", key=f"show_zero_qty_{port_name}")
+        with col_ctrl3:
             dl_placeholder = st.empty()
 
         total_inflow = 0
@@ -764,10 +766,14 @@ for i, port_name in enumerate(portfolio_names):
                 })
 
             df = pd.DataFrame(rows)
-            display_df = df[df["Inflow"] > 0] if show_only_inflow else df
+            display_df = df
+            if show_only_inflow:
+                display_df = display_df[display_df["Inflow"] > 0]
+            if show_only_zero_qty:
+                display_df = display_df[display_df["Qty"] == 0]
 
-            # If show_only_inflow is active and no stock in this sector has inflow, hide the entire sector
-            if show_only_inflow and display_df.empty:
+            # If a filter is active and no stock in this sector matches, hide the entire sector
+            if (show_only_inflow or show_only_zero_qty) and display_df.empty:
                 if not df.empty:
                     s_exp = df.copy()
                     s_exp.insert(0, "Sector", sector_name)
@@ -875,12 +881,23 @@ for i, port_name in enumerate(portfolio_names):
             full_port_df = pd.DataFrame()
 
         if not full_port_df.empty:
-            inflow_port_df = full_port_df[full_port_df["Inflow"] > 0].reset_index(drop=True)
+            if show_only_inflow or show_only_zero_qty:
+                export_df = full_port_df.copy()
+                if show_only_inflow:
+                    export_df = export_df[export_df["Inflow"] > 0]
+                if show_only_zero_qty:
+                    export_df = export_df[export_df["Qty"] == 0]
+                export_df = export_df.reset_index(drop=True)
 
-            if show_only_inflow:
-                export_df = inflow_port_df
-                btn_label = f"📥 Download Inflow CSV ({len(inflow_port_df)} items)"
-                file_name = f"{port_name.replace(' ', '_')}_inflow_rebalancing.csv"
+                if show_only_inflow and show_only_zero_qty:
+                    btn_label = f"📥 Download Filtered CSV ({len(export_df)} items)"
+                    file_name = f"{port_name.replace(' ', '_')}_inflow_zero_qty_rebalancing.csv"
+                elif show_only_inflow:
+                    btn_label = f"📥 Download Inflow CSV ({len(export_df)} items)"
+                    file_name = f"{port_name.replace(' ', '_')}_inflow_rebalancing.csv"
+                else:
+                    btn_label = f"📥 Download Zero Qty CSV ({len(export_df)} items)"
+                    file_name = f"{port_name.replace(' ', '_')}_zero_qty_rebalancing.csv"
             else:
                 export_df = full_port_df
                 btn_label = f"📥 Download Rebalancing CSV ({len(full_port_df)} items)"
