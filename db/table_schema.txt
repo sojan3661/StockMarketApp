@@ -98,3 +98,9 @@ create table public."CurrencyPair" (
   "Symbol" text null,
   constraint CurrencyPair_pkey primary key ("Country")
 ) TABLESPACE pg_default;
+
+Platform
+create table public."Platform" (
+  "Name" text not null,
+  constraint "Platform_pkey" primary key ("Name")
+) TABLESPACE pg_default;

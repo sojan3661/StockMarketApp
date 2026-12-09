@@ -1431,6 +1431,75 @@ class SupabaseClient:
             st.error(f"Error deleting FY Detail: {e}")
             return False
 
+    # ==========================================
+    # PLATFORMS API METHODS
+    # ==========================================
+
+    def fetch_platforms(self):
+        """Fetches all platforms from the Platform table."""
+        headers = self._get_headers()
+        if not headers:
+            return []
+
+        endpoint = f"{self.url}/rest/v1/Platform?select=*"
+        try:
+            response = requests.get(endpoint, headers=headers)
+            response.raise_for_status()
+            data = response.json()
+            if isinstance(data, list):
+                return sorted(data, key=lambda x: str(x.get("Name", "")).lower())
+            return []
+        except Exception as e:
+            st.error(f"Error fetching platforms: {e}")
+            return []
+
+    def add_platform(self, platform_name):
+        """Adds a new platform to the Platform table."""
+        headers = self._get_headers()
+        if not headers:
+            return False
+
+        endpoint = f"{self.url}/rest/v1/Platform"
+        data = {"Name": platform_name}
+
+        try:
+            response = requests.post(endpoint, headers=headers, json=data)
+            response.raise_for_status()
+            return True
+        except requests.exceptions.HTTPError:
+            if response.status_code in (401, 403):
+                st.error("Error: Row-Level Security (RLS) policy in Supabase blocked this insert on 'Platform'.")
+            else:
+                st.error(f"Error adding platform: HTTP {response.status_code} - {response.text}")
+            return False
+        except Exception as e:
+            st.error(f"Error adding platform: {e}")
+            return False
+
+    def delete_platform(self, platform_name):
+        """Deletes a platform from the Platform table by matching the 'Name' column."""
+        headers = self._get_headers()
+        if not headers:
+            return False
+
+        from urllib.parse import quote
+        safe_name = quote(str(platform_name).strip(), safe="")
+        endpoint = f"{self.url}/rest/v1/Platform?Name=eq.{safe_name}"
+
+        try:
+            response = requests.delete(endpoint, headers=headers)
+            response.raise_for_status()
+            return True
+        except requests.exceptions.HTTPError:
+            if response.status_code in (401, 403):
+                st.error("Error: Row-Level Security (RLS) policy in Supabase blocked this deletion on 'Platform'.")
+            else:
+                st.error(f"Error deleting platform: HTTP {response.status_code} - {response.text}")
+            return False
+        except Exception as e:
+            st.error(f"Error deleting platform: {e}")
+            return False
+
 
 # Create a singleton instance that can be imported across the app
 db = SupabaseClient()
