@@ -231,8 +231,13 @@ def show_merged_data_dialog():
     currency_symbol = "$" if use_usd else "₹"
     money_fmt       = f"{currency_symbol} %.2f"
 
+    def _split_platforms(val):
+        if val is None or (isinstance(val, float) and pd.isna(val)):
+            return []
+        return [part.strip() for part in str(val).split(",") if part.strip()]
+
     # Extract unique platforms and portfolios
-    platforms  = sorted(list({str(p.get("Platform")).strip() for p in plans_list if p.get("Platform") and pd.notna(p.get("Platform"))}))
+    platforms  = sorted(list({plat for p in plans_list for plat in _split_platforms(p.get("Platform"))}))
     portfolios = sorted(list({str(p.get("Portfolio")).strip() for p in plans_list if p.get("Portfolio")}))
 
     all_brokers = sorted(list(set(platforms + portfolios)))
@@ -274,7 +279,7 @@ def show_merged_data_dialog():
         for broker in selected_brokers:
             ports = {
                 p.get("Portfolio") for p in plans_list
-                if p.get("Portfolio") == broker or p.get("Platform") == broker
+                if p.get("Portfolio") == broker or broker in _split_platforms(p.get("Platform"))
             }
             if ports:
                 matching_ports.update(ports)

@@ -677,10 +677,15 @@ class SupabaseClient:
             st.error(f"Error deleting currency pair: {e}")
             return False
 
-    def add_buy_transaction(self, symbol, quantity, price, date, portfolio=None, buy_avg_local=None, buy_avg_usd=None):
+    def add_buy_transaction(self, symbol, quantity, price, date, portfolio=None, buy_avg_local=None, buy_avg_usd=None, platform=None):
         """Adds a new recorded BUY transaction to the Transactions table."""
         headers = self._get_headers()
         if not headers:
+            return False
+
+        clean_platform = str(platform).strip() if platform else ""
+        if not clean_platform:
+            st.error("Platform is required for a Buy transaction.")
             return False
             
         endpoint = f"{self.url}/rest/v1/Transactions"
@@ -696,7 +701,8 @@ class SupabaseClient:
             "BuyAvgToLocal": buy_avg_local,
             "BuyAvgUSD": buy_avg_usd,
             "BuyValue": buy_value,
-            "BuyValueUSD": buy_value_usd
+            "BuyValueUSD": buy_value_usd,
+            "Platform": clean_platform,
             # SellDate and SellAvg remain null automatically
         }
         
@@ -717,52 +723,32 @@ class SupabaseClient:
             st.error(f"Error adding buy transaction: {e}")
             return False
 
-    def process_sell_transaction(self, symbol, sell_qty, sell_avg, sell_date, portfolio=None, sell_avg_local=None, sell_avg_usd=None):
-        """Processes a SELL by matching it against open BUYS (FIFO).
-        If portfolios share the same platform (from Investment Plan), cross-portfolio FIFO is performed
-        and portfolio assignments are swapped to maintain portfolio inventory balances."""
+    def process_sell_transaction(self, symbol, sell_qty, sell_avg, sell_date, portfolio=None, sell_avg_local=None, sell_avg_usd=None, platform=None):
+        """Processes a SELL by matching it against open BUYS (FIFO) on the selected platform.
+        If another portfolio holds older open lots on the same platform, cross-portfolio FIFO
+        is performed and open lots from the selling portfolio are swapped back to maintain
+        each portfolio's net quantity balance."""
         headers = self._get_headers()
         if not headers:
+            return False
+
+        clean_platform = str(platform).strip() if platform else ""
+        if not clean_platform:
+            st.error("Platform is required for a Sell transaction.")
             return False
             
         from urllib.parse import quote
         safe_sym = quote(str(symbol).strip(), safe="")
+        safe_platform = quote(clean_platform, safe="")
         
-        # 1. Determine platform and portfolios on the same platform
-        same_platform_portfolios = None
         target_portfolio = str(portfolio).strip() if portfolio else None
-        
-        if target_portfolio:
-            plans = self.fetch_investment_plan()
-            target_plan = None
-            if plans:
-                for p in plans:
-                    if str(p.get("Portfolio", "")).strip().lower() == target_portfolio.lower():
-                        target_plan = p
-                        break
-            
-            if target_plan and target_plan.get("Platform"):
-                target_platform = str(target_plan.get("Platform")).strip().lower()
-                same_platform_portfolios = [
-                    p.get("Portfolio") for p in plans
-                    if p.get("Platform") and str(p.get("Platform")).strip().lower() == target_platform
-                ]
-            else:
-                same_platform_portfolios = [target_portfolio]
 
-        # 2. Fetch OPEN transactions for this symbol (SellDate is null) ordered by BuyDate, id (FIFO)
-        endpoint = f"{self.url}/rest/v1/Transactions?Symbol=eq.{safe_sym}&SellDate=is.null"
-        
-        if same_platform_portfolios:
-            if len(same_platform_portfolios) == 1:
-                safe_port = quote(str(same_platform_portfolios[0]).strip(), safe="")
-                endpoint += f"&Portfolio=eq.{safe_port}"
-            else:
-                in_clause = ",".join([f'"{p}"' for p in same_platform_portfolios])
-                safe_in = quote(f"({in_clause})", safe=',"()')
-                endpoint += f"&Portfolio=in.{safe_in}"
-            
-        endpoint += "&order=BuyDate.asc,id.asc"
+        # Fetch OPEN transactions for this symbol & platform (SellDate is null) ordered by BuyDate, id (FIFO)
+        endpoint = (
+            f"{self.url}/rest/v1/Transactions"
+            f"?Symbol=eq.{safe_sym}&Platform=eq.{safe_platform}&SellDate=is.null"
+            f"&order=BuyDate.asc,id.asc"
+        )
         
         try:
             response = requests.get(endpoint, headers=headers)
@@ -770,16 +756,31 @@ class SupabaseClient:
             open_rows = response.json()
             
             if not open_rows:
-                st.error(f"No open Buy transactions found for {symbol} to sell against!")
+                st.error(f"No open Buy transactions found for {symbol} on platform '{clean_platform}' to sell against!")
                 return False
                 
             remaining_to_sell = float(sell_qty)
             
-            # Count total available across platform to prevent partial failure
-            total_available = sum([float(r.get("Qty", 0)) for r in open_rows])
-            if remaining_to_sell > total_available:
-                st.error(f"Insufficient open quantity to sell. You are trying to sell {remaining_to_sell}, but only have {total_available} open.")
+            # Count total available across platform and within target_portfolio before mutating
+            total_available = sum(float(r.get("Qty", 0)) for r in open_rows)
+            if remaining_to_sell > total_available + 1e-9:
+                st.error(
+                    f"Insufficient open quantity on '{clean_platform}'. "
+                    f"You are trying to sell {remaining_to_sell:g}, but only {total_available:g} is open."
+                )
                 return False
+
+            if target_portfolio:
+                target_available = sum(
+                    float(r.get("Qty", 0)) for r in open_rows
+                    if str(r.get("Portfolio", "")).strip().lower() == target_portfolio.lower()
+                )
+                if remaining_to_sell > target_available + 1e-9:
+                    st.error(
+                        f"Insufficient open quantity in portfolio '{target_portfolio}' on '{clean_platform}'. "
+                        f"You are trying to sell {remaining_to_sell:g}, but '{target_portfolio}' only holds {target_available:g}."
+                    )
+                    return False
                 
             base_endpoint = f"{self.url}/rest/v1/Transactions"
             
@@ -793,12 +794,12 @@ class SupabaseClient:
                 row_qty = float(row.get("Qty", 0))
                 source_port = row.get("Portfolio")
                 
-                if remaining_to_sell <= 0:
+                if remaining_to_sell <= 1e-9:
                     # Untouched open row
                     remaining_open_rows.append(dict(row))
                     continue
                     
-                if remaining_to_sell >= row_qty:
+                if remaining_to_sell >= row_qty - 1e-9:
                     # Fully consume this row
                     patch_url = f"{base_endpoint}?id=eq.{row_id}"
                     
@@ -872,7 +873,8 @@ class SupabaseClient:
                         "SellAvgUSD": sell_avg_usd,
                         "SellValue": sell_val_sold,
                         "SellValueUSD": sell_val_usd_sold,
-                        "Qty": consumed_qty
+                        "Qty": consumed_qty,
+                        "Platform": row.get("Platform") or clean_platform,
                     }
                     if target_portfolio:
                         post_data["Portfolio"] = target_portfolio
@@ -893,7 +895,7 @@ class SupabaseClient:
                         
                     next_open_rows = []
                     for orow in remaining_open_rows:
-                        if owed_qty <= 0:
+                        if owed_qty <= 1e-9:
                             next_open_rows.append(orow)
                             continue
                             
@@ -906,7 +908,7 @@ class SupabaseClient:
                             buy_avg_local = orow.get("BuyAvgToLocal")
                             buy_avg_usd = orow.get("BuyAvgUSD")
                             
-                            if transfer_qty == orow_qty:
+                            if transfer_qty >= orow_qty - 1e-9:
                                 # Entire row transferred to cred_port
                                 patch_url = f"{base_endpoint}?id=eq.{orow_id}"
                                 patch_data = {"Portfolio": cred_port}
@@ -953,7 +955,8 @@ class SupabaseClient:
                                     "BuyValue": t_buy_val,
                                     "BuyValueUSD": t_buy_val_usd,
                                     "Qty": transfer_qty,
-                                    "Portfolio": cred_port
+                                    "Portfolio": cred_port,
+                                    "Platform": orow.get("Platform") or clean_platform,
                                 }
                                 n_res = requests.post(base_endpoint, headers=headers, json=post_data)
                                 n_res.raise_for_status()
@@ -1429,6 +1432,75 @@ class SupabaseClient:
             return False
         except Exception as e:
             st.error(f"Error deleting FY Detail: {e}")
+            return False
+
+    # ==========================================
+    # PLATFORMS API METHODS
+    # ==========================================
+
+    def fetch_platforms(self):
+        """Fetches all platforms from the Platform table."""
+        headers = self._get_headers()
+        if not headers:
+            return []
+
+        endpoint = f"{self.url}/rest/v1/Platform?select=*"
+        try:
+            response = requests.get(endpoint, headers=headers)
+            response.raise_for_status()
+            data = response.json()
+            if isinstance(data, list):
+                return sorted(data, key=lambda x: str(x.get("Name", "")).lower())
+            return []
+        except Exception as e:
+            st.error(f"Error fetching platforms: {e}")
+            return []
+
+    def add_platform(self, platform_name):
+        """Adds a new platform to the Platform table."""
+        headers = self._get_headers()
+        if not headers:
+            return False
+
+        endpoint = f"{self.url}/rest/v1/Platform"
+        data = {"Name": platform_name}
+
+        try:
+            response = requests.post(endpoint, headers=headers, json=data)
+            response.raise_for_status()
+            return True
+        except requests.exceptions.HTTPError:
+            if response.status_code in (401, 403):
+                st.error("Error: Row-Level Security (RLS) policy in Supabase blocked this insert on 'Platform'.")
+            else:
+                st.error(f"Error adding platform: HTTP {response.status_code} - {response.text}")
+            return False
+        except Exception as e:
+            st.error(f"Error adding platform: {e}")
+            return False
+
+    def delete_platform(self, platform_name):
+        """Deletes a platform from the Platform table by matching the 'Name' column."""
+        headers = self._get_headers()
+        if not headers:
+            return False
+
+        from urllib.parse import quote
+        safe_name = quote(str(platform_name).strip(), safe="")
+        endpoint = f"{self.url}/rest/v1/Platform?Name=eq.{safe_name}"
+
+        try:
+            response = requests.delete(endpoint, headers=headers)
+            response.raise_for_status()
+            return True
+        except requests.exceptions.HTTPError:
+            if response.status_code in (401, 403):
+                st.error("Error: Row-Level Security (RLS) policy in Supabase blocked this deletion on 'Platform'.")
+            else:
+                st.error(f"Error deleting platform: HTTP {response.status_code} - {response.text}")
+            return False
+        except Exception as e:
+            st.error(f"Error deleting platform: {e}")
             return False
 
 

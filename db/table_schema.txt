@@ -16,6 +16,7 @@ create table public."Transactions" (
   "BuyValueUSD" double precision null,
   "SellValue" double precision null,
   "SellValueUSD" double precision null,
+  "Platform" text null,
   constraint Transactions_pkey primary key (id),
   constraint Transactions_Portfolio_fkey foreign KEY ("Portfolio") references "Investment Plan" ("Portfolio"),
   constraint Transactions_Symbol_fkey foreign KEY ("Symbol") references "StockManagement" ("Symbol")
@@ -97,4 +98,10 @@ create table public."CurrencyPair" (
   "PairCurrency" text null,
   "Symbol" text null,
   constraint CurrencyPair_pkey primary key ("Country")
+) TABLESPACE pg_default;
+
+Platform
+create table public."Platform" (
+  "Name" text not null,
+  constraint "Platform_pkey" primary key ("Name")
 ) TABLESPACE pg_default;

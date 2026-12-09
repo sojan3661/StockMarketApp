@@ -152,6 +152,7 @@ def fetch_all_app_data():
         f_open_tx    = executor.submit(db.fetch_open_transactions)
         f_all_tx     = executor.submit(db.fetch_all_transactions)
         f_plan       = executor.submit(db.fetch_investment_plan)
+        f_platforms  = executor.submit(db.fetch_platforms)
         f_curr_pairs = executor.submit(db.fetch_currency_pairs)
         f_nav        = executor.submit(load_amfi_nav_data)
 
@@ -162,6 +163,7 @@ def fetch_all_app_data():
         open_transactions    = f_open_tx.result()
         all_transactions     = f_all_tx.result()
         db_investment_plan   = f_plan.result()
+        db_platforms         = f_platforms.result()
         db_currency_pairs    = f_curr_pairs.result()
         nav_df               = f_nav.result()
 
@@ -176,6 +178,7 @@ def fetch_all_app_data():
         "open_transactions": open_transactions,
         "all_transactions": all_transactions,
         "investment_plan": db_investment_plan,
+        "platforms": db_platforms,
         "currency_pairs": db_currency_pairs,
         "nav_df": nav_df
     }

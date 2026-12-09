@@ -29,6 +29,18 @@ from Config.data_cache import get_global_app_data, refresh_all_data
 
 app_data = get_global_app_data()
 plans = app_data.get("investment_plan", [])
+platforms_data = app_data.get("platforms", [])
+platform_options = sorted(
+    {str(p.get("Name", "")).strip() for p in platforms_data if p.get("Name") and str(p.get("Name", "")).strip()},
+    key=str.lower
+)
+
+
+def _parse_platforms(val):
+    """Parse a comma-separated Platform string into a list of stripped platform names."""
+    if val is None or (isinstance(val, float) and pd.isna(val)):
+        return []
+    return [part.strip() for part in str(val).split(",") if part.strip()]
     
 # Convert to DataFrame for easier handling
 if plans:
@@ -142,9 +154,25 @@ with st.container():
     with col2:
         new_months = st.number_input("Number of Months", min_value=0, step=1, value=0, key="new_plan_months")
         new_desc = st.text_input("Description", placeholder="Optional notes about this portfolio", key="new_plan_desc")
-        new_platform = st.text_input("Platform", placeholder="Optional platform name", key="new_plan_platform")
+        if "new_plan_platform" in st.session_state:
+            st.session_state["new_plan_platform"] = [
+                p for p in st.session_state["new_plan_platform"] if p in platform_options
+            ]
+        new_platform = st.multiselect(
+            "Platform",
+            options=platform_options,
+            placeholder="Optional: select platform(s)",
+            key="new_plan_platform"
+        )
         
-    add_submitted = st.button("Create New Plan", type="primary", key="btn_create_new_plan")
+    btn_col1, btn_col2, _ = st.columns([1.2, 1.2, 3.6])
+    with btn_col1:
+        add_submitted = st.button("Create New Plan", type="primary", use_container_width=True, key="btn_create_new_plan")
+    with btn_col2:
+        manage_platform_clicked = st.button("Manage Platform", use_container_width=True, key="btn_manage_platform")
+
+    if manage_platform_clicked:
+        st.session_state["show_manage_platform_popup"] = True
     
     if add_submitted:
         name_clean = new_portfolio.strip()
@@ -157,13 +185,15 @@ with st.container():
             final_rel_port = new_related_port if (new_has_dep and existing_portfolio_names) else None
             final_target_pct = new_target_pct if (new_has_dep and existing_portfolio_names) else None
             
+            new_platform_str = ", ".join(new_platform) if new_platform else None
+
             success = db.upsert_investment_plan(
                 portfolio=name_clean,
                 current_invested=new_invested,
                 monthly_sip=new_sip if new_sip > 0 else None,
                 num_months=new_months if new_months > 0 else None,
                 description=new_desc.strip() if new_desc else None,
-                platform=new_platform.strip() if new_platform else None,
+                platform=new_platform_str,
                 target=final_target,
                 related_portfolio=final_rel_port,
                 target_percentage=final_target_pct
@@ -341,6 +371,112 @@ if st.session_state.get("show_setup_popup") and st.session_state.get("setup_port
     p_name = st.session_state.get("setup_portfolio_name")
     st.session_state["show_setup_popup"] = False # Consume trigger so closing window stays closed
     post_create_setup_dialog(p_name)
+
+
+# ---------------------------------------------------------
+# Manage Platform Popup Dialog
+# ---------------------------------------------------------
+@st.dialog("Manage Platform", width="large")
+def manage_platform_dialog():
+    st.caption("Add a new platform or select existing platforms to delete.")
+
+    flash_success = st.session_state.pop("platform_dialog_success", None)
+    flash_error = st.session_state.pop("platform_dialog_error", None)
+    if flash_success:
+        st.success(flash_success)
+    if flash_error:
+        st.error(flash_error)
+
+    # Free text box to add a new platform
+    with st.form("add_platform_form", clear_on_submit=True):
+        add_col1, add_col2 = st.columns([3, 1])
+        with add_col1:
+            new_plat_name = st.text_input(
+                "Platform Name",
+                placeholder="Enter new platform name (e.g., Zerodha, Groww, IBKR)",
+                label_visibility="collapsed",
+                key="manage_platform_input"
+            )
+        with add_col2:
+            add_plat_submitted = st.form_submit_button("➕ Add Platform", type="primary", use_container_width=True)
+
+    platforms_data = db.fetch_platforms()
+    existing_plat_names = [str(p.get("Name", "")).strip() for p in platforms_data if p.get("Name")]
+
+    if add_plat_submitted:
+        clean_name = new_plat_name.strip()
+        if not clean_name:
+            st.warning("Please enter a platform name.")
+        elif clean_name.lower() in {n.lower() for n in existing_plat_names}:
+            st.warning(f"Platform '{clean_name}' already exists.")
+        else:
+            if db.add_platform(clean_name):
+                st.session_state["platform_dialog_success"] = f"✅ Added platform '{clean_name}'."
+                st.session_state["show_manage_platform_popup"] = True
+                st.cache_data.clear()
+                st.rerun()
+
+    st.divider()
+    st.markdown("##### Existing Platforms")
+
+    if not existing_plat_names:
+        st.info("No platforms found. Add a platform above to get started.")
+    else:
+        plat_df = pd.DataFrame([
+            {"Select": False, "Name": name}
+            for name in existing_plat_names
+        ])
+        edited_plat_df = st.data_editor(
+            plat_df,
+            hide_index=True,
+            use_container_width=True,
+            column_config={
+                "Select": st.column_config.CheckboxColumn(
+                    "Select",
+                    default=False,
+                    help="Select platform(s) to delete"
+                ),
+                "Name": st.column_config.TextColumn("Platform Name", disabled=True),
+            },
+            disabled=["Name"],
+            key="manage_platform_delete_table"
+        )
+
+        selected_plats = edited_plat_df[edited_plat_df["Select"] == True]["Name"].tolist()
+        if not selected_plats:
+            st.caption("Select one or more platforms above to delete.")
+        else:
+            st.caption(f"**{len(selected_plats)}** platform(s) selected for deletion.")
+
+        if st.button(
+            f"🗑️ Delete Selected ({len(selected_plats)})" if selected_plats else "🗑️ Delete Selected",
+            type="primary",
+            disabled=not selected_plats,
+            key="btn_delete_selected_platforms"
+        ):
+            deleted_count = 0
+            failed_names = []
+            for p_name in selected_plats:
+                if db.delete_platform(p_name):
+                    deleted_count += 1
+                else:
+                    failed_names.append(p_name)
+
+            if deleted_count:
+                st.session_state["platform_dialog_success"] = f"🗑️ Deleted {deleted_count} platform(s) successfully."
+            if failed_names:
+                st.session_state["platform_dialog_error"] = f"Failed to delete: {', '.join(failed_names)}"
+
+            if "manage_platform_delete_table" in st.session_state:
+                del st.session_state["manage_platform_delete_table"]
+            st.session_state["show_manage_platform_popup"] = True
+            st.cache_data.clear()
+            st.rerun()
+
+
+if st.session_state.get("show_manage_platform_popup"):
+    st.session_state["show_manage_platform_popup"] = False
+    manage_platform_dialog()
 
 
 # ---------------------------------------------------------
@@ -625,10 +761,22 @@ else:
                             value=str(row.get("Description") or "") if pd.notna(row.get("Description")) else "",
                             key=f"edit_desc_{port_id}"
                         )
-                        edit_platform = st.text_input(
+                        existing_edit_platforms = _parse_platforms(row.get("Platform"))
+                        edit_platform_options = sorted(
+                            set(platform_options) | set(existing_edit_platforms),
+                            key=str.lower
+                        )
+                        edit_plat_key = f"edit_plat_{port_id}"
+                        if edit_plat_key in st.session_state:
+                            st.session_state[edit_plat_key] = [
+                                p for p in st.session_state[edit_plat_key] if p in edit_platform_options
+                            ]
+                        edit_platform = st.multiselect(
                             "Platform",
-                            value=str(row.get("Platform") or "") if pd.notna(row.get("Platform")) else "",
-                            key=f"edit_plat_{port_id}"
+                            options=edit_platform_options,
+                            default=existing_edit_platforms,
+                            placeholder="Optional: select platform(s)",
+                            key=edit_plat_key
                         )
                     
                     edit_submitted = st.button("Update Plan", type="primary", key=f"btn_edit_submit_{port_id}")
@@ -643,6 +791,7 @@ else:
                             final_target = edit_calc_target if (edit_has_dep and selectable_ports) else (edit_target if edit_target > 0 else None)
                             final_rel_port = edit_related_port if (edit_has_dep and selectable_ports) else None
                             final_target_pct = edit_target_pct if (edit_has_dep and selectable_ports) else None
+                            edit_platform_str = ", ".join(edit_platform) if edit_platform else None
                             
                             if new_name_clean != port_id:
                                 success, msg = db.update_portfolio_name(
@@ -652,7 +801,7 @@ else:
                                     monthly_sip=edit_sip if edit_sip > 0 else None,
                                     num_months=edit_months if edit_months > 0 else None,
                                     description=edit_desc if edit_desc else None,
-                                    platform=edit_platform if edit_platform else None,
+                                    platform=edit_platform_str,
                                     target=final_target,
                                     related_portfolio=final_rel_port,
                                     target_percentage=final_target_pct
@@ -670,7 +819,7 @@ else:
                                     monthly_sip=edit_sip if edit_sip > 0 else None,
                                     num_months=edit_months if edit_months > 0 else None,
                                     description=edit_desc if edit_desc else None,
-                                    platform=edit_platform if edit_platform else None,
+                                    platform=edit_platform_str,
                                     target=final_target,
                                     related_portfolio=final_rel_port,
                                     target_percentage=final_target_pct
