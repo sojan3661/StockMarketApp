@@ -28,17 +28,35 @@ from Config.data_cache import get_global_app_data, refresh_all_data
 app_data = get_global_app_data()
 db_stocks            = app_data.get("stocks", [])
 db_investment_plan   = app_data.get("investment_plan", [])
+db_platforms         = app_data.get("platforms", [])
 open_transactions    = app_data.get("open_transactions", [])
 db_allocations       = app_data.get("allocations", [])
 db_stock_allocations = app_data.get("stock_allocations", [])
 db_currency_pairs    = app_data.get("currency_pairs", [])
     
-# Create a list of available portfolios
+# Create a list of available portfolios and platform lookup
 if not db_investment_plan:
+    plans_list = []
     available_portfolios = []
 else:
     plans_list = db_investment_plan if isinstance(db_investment_plan, list) else [db_investment_plan]
     available_portfolios = sorted([p.get("Portfolio", "") for p in plans_list if p.get("Portfolio", "")])
+
+all_platforms = sorted(
+    {str(p.get("Name", "")).strip() for p in db_platforms if p.get("Name") and str(p.get("Name", "")).strip()},
+    key=str.lower
+)
+
+def _parse_platforms(val):
+    if val is None or (isinstance(val, float) and pd.isna(val)):
+        return []
+    return [part.strip() for part in str(val).split(",") if part.strip()]
+
+portfolio_platforms_map = {
+    p.get("Portfolio", ""): _parse_platforms(p.get("Platform"))
+    for p in plans_list
+    if p.get("Portfolio", "")
+}
 
 # Create a list of available symbols and name map from StockManagement
 if not db_stocks:
@@ -151,7 +169,7 @@ def compute_converted_values(symbol, price, date_str, db_stocks, db_currency_pai
 # Bulk Upload Processing
 # -----------------------------
 @st.cache_data
-def generate_transaction_template(portfolios, symbols) -> bytes:
+def generate_transaction_template(portfolios, symbols, platforms) -> bytes:
     from openpyxl.worksheet.datavalidation import DataValidation
     from openpyxl.utils import get_column_letter
 
@@ -160,12 +178,12 @@ def generate_transaction_template(portfolios, symbols) -> bytes:
     ws.title = "Transactions"
 
     # Headers
-    ws.append(["Portfolio", "Symbol", "Type", "Qty", "Avg", "Date"])
+    ws.append(["Portfolio", "Symbol", "Platform", "Type", "Qty", "Avg", "Date"])
     
     # Add a clear note about Date format
     from openpyxl.styles import Font
-    ws["G1"] = "← NOTE: Please enter Date in DD-MM-YYYY format (e.g., 25-12-2023)"
-    ws["G1"].font = Font(italic=True, color="0000FF") # Blue italic font
+    ws["H1"] = "← NOTE: Please enter Date in DD-MM-YYYY format (e.g., 25-12-2023)"
+    ws["H1"].font = Font(italic=True, color="0000FF") # Blue italic font
 
     # ── Hidden reference sheet for long dropdown lists ────────────────────────
     ref_ws = wb.create_sheet("_Ref")
@@ -181,6 +199,11 @@ def generate_transaction_template(portfolios, symbols) -> bytes:
         ref_ws.cell(row=i, column=2, value=s)
     sym_range = f"_Ref!$B$1:$B${max(len(symbols), 1)}" if symbols else None
 
+    # Write platforms to _Ref col C
+    for i, pl in enumerate(platforms, start=1):
+        ref_ws.cell(row=i, column=3, value=pl)
+    plat_range = f"_Ref!$C$1:$C${max(len(platforms), 1)}" if platforms else None
+
     # ── Portfolio dropdown (col A) ────────────────────────────────────────────
     if port_range:
         dv_port = DataValidation(type="list", formula1=port_range,
@@ -195,10 +218,17 @@ def generate_transaction_template(portfolios, symbols) -> bytes:
         dv_sym.sqref = "B2:B1000"
         ws.add_data_validation(dv_sym)
 
-    # ── Type dropdown (col C) ─────────────────────────────────────────────────
+    # ── Platform dropdown (col C) ─────────────────────────────────────────────
+    if plat_range:
+        dv_plat = DataValidation(type="list", formula1=plat_range,
+                                 allow_blank=True, showDropDown=False)
+        dv_plat.sqref = "C2:C1000"
+        ws.add_data_validation(dv_plat)
+
+    # ── Type dropdown (col D) ─────────────────────────────────────────────────
     dv_type = DataValidation(type="list", formula1='"Buy,Sell"',
                              allow_blank=True, showDropDown=False)
-    dv_type.sqref = "C2:C1000"
+    dv_type.sqref = "D2:D1000"
     ws.add_data_validation(dv_type)
 
     buffer = io.BytesIO()
@@ -259,6 +289,7 @@ def view_transactions_dialog(stock_name_map, available_portfolios):
     tx_list = []
     for tx in all_tx_data:
         port = tx.get("Portfolio", "")
+        plat = tx.get("Platform") or "-"
         sym = tx.get("Symbol", "")
         asset_name = stock_name_map.get(sym, sym)
         qty = float(tx.get("Qty") or 0)
@@ -278,6 +309,7 @@ def view_transactions_dialog(stock_name_map, available_portfolios):
                         "Date_Display": b_dt.strftime("%d-%b-%Y"),
                         "Type": "Buy",
                         "Portfolio": port,
+                        "Platform": plat,
                         "Symbol": sym,
                         "Asset Name": asset_name,
                         "Quantity": qty,
@@ -300,6 +332,7 @@ def view_transactions_dialog(stock_name_map, available_portfolios):
                         "Date_Display": s_dt.strftime("%d-%b-%Y"),
                         "Type": "Sell",
                         "Portfolio": port,
+                        "Platform": plat,
                         "Symbol": sym,
                         "Asset Name": asset_name,
                         "Quantity": qty,
@@ -325,7 +358,7 @@ def view_transactions_dialog(stock_name_map, available_portfolios):
         
         st.divider()
 
-        df_display = df_tx[["Date_Display", "Type", "Portfolio", "Asset Name", "Symbol", "Quantity", "Price (₹)", "Total Value (₹)"]].rename(columns={"Date_Display": "Date"})
+        df_display = df_tx[["Date_Display", "Type", "Portfolio", "Platform", "Asset Name", "Symbol", "Quantity", "Price (₹)", "Total Value (₹)"]].rename(columns={"Date_Display": "Date"})
 
         st.dataframe(
             df_display,
@@ -343,7 +376,7 @@ def view_transactions_dialog(stock_name_map, available_portfolios):
 col_dl, col_ul, col_vt = st.columns([1, 1, 1])
 with col_dl:
     import base64
-    b64_data = base64.b64encode(generate_transaction_template(available_portfolios, available_symbols)).decode()
+    b64_data = base64.b64encode(generate_transaction_template(available_portfolios, available_symbols, all_platforms)).decode()
     href = f'<a href="data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,{b64_data}" download="transaction_template.xlsx" style="display: block; width: 100%; padding: 0.5rem 1rem; background-color: #2D333B; border: 1px solid #4B5563; color: #E2E8F0; text-align: center; text-decoration: none; border-radius: 8px; font-weight: 500; box-sizing: border-box; transition: background-color 0.2s;">📥 Download Template</a>'
     st.markdown(href, unsafe_allow_html=True)
 
@@ -370,7 +403,7 @@ if uploaded_file is not None:
             # Normalise column names (strip spaces, title-case)
             upload_df.columns = [c.strip() for c in upload_df.columns]
 
-            required_cols = {"Portfolio", "Symbol", "Type", "Qty", "Avg", "Date"}
+            required_cols = {"Portfolio", "Symbol", "Platform", "Type", "Qty", "Avg", "Date"}
             missing = required_cols - set(upload_df.columns)
             if missing:
                 st.error(f"Missing columns in file: {', '.join(missing)}")
@@ -393,9 +426,15 @@ if uploaded_file is not None:
                     for i, row in upload_df.iterrows():
                         port  = str(row["Portfolio"]).strip()
                         sym   = str(row["Symbol"]).strip()
+                        plat  = str(row["Platform"]).strip()
                         ttype = str(row["Type"]).strip().capitalize()
                         qty   = float(row["Qty"])
                         avg   = float(row["Avg"])
+
+                        if not plat or plat.lower() == "nan":
+                            st.warning(f"Row {i+2}: Missing Platform — skipped.")
+                            fail_count += 1
+                            continue
                         
                         raw_date = str(row["Date"]).strip()
                         try:
@@ -415,7 +454,8 @@ if uploaded_file is not None:
                                 date=date,
                                 portfolio=port,
                                 buy_avg_local=local_val,
-                                buy_avg_usd=usd_val
+                                buy_avg_usd=usd_val,
+                                platform=plat
                             )
                         elif ttype == "Sell":
                             local_val, usd_val = compute_converted_values(sym, avg, date, db_stocks, db_currency_pairs)
@@ -426,7 +466,8 @@ if uploaded_file is not None:
                                 sell_date=date,
                                 portfolio=port,
                                 sell_avg_local=local_val,
-                                sell_avg_usd=usd_val
+                                sell_avg_usd=usd_val,
+                                platform=plat
                             )
                         else:
                             st.warning(f"Row {i+2}: Unknown Type '{ttype}' — skipped.")
@@ -439,6 +480,7 @@ if uploaded_file is not None:
                             fail_count += 1
 
                     if success_count:
+                        st.cache_data.clear()
                         st.success(f"✅ {success_count} transaction(s) imported successfully.")
                     if fail_count:
                         st.error(f"❌ {fail_count} transaction(s) failed — see errors above.")
@@ -522,6 +564,37 @@ with container:
             key=f"sym_{st.session_state['tx_form_key']}"
         )
 
+        configured_plats = set(portfolio_platforms_map.get(selected_portfolio, [])) if selected_portfolio else set()
+        open_tx_plats = {
+            str(tx.get("Platform")).strip()
+            for tx in (open_transactions or [])
+            if tx.get("Portfolio") == selected_portfolio and tx.get("Platform") and str(tx.get("Platform")).strip()
+        } if selected_portfolio else set()
+        port_plat_set = configured_plats.union(open_tx_plats)
+        platform_options = sorted(port_plat_set, key=str.lower) if port_plat_set else all_platforms
+
+        plat_key = f"plat_{st.session_state['tx_form_key']}"
+        last_plat = st.session_state.get("last_selected_platform")
+        if plat_key in st.session_state and st.session_state[plat_key] not in platform_options:
+            st.session_state[plat_key] = None
+
+        plat_index = None
+        if len(platform_options) == 1:
+            plat_index = 0
+        elif last_plat and last_plat in platform_options:
+            plat_index = platform_options.index(last_plat)
+
+        selected_platform = st.selectbox(
+            "Platform *",
+            options=platform_options,
+            index=plat_index,
+            placeholder="Select a platform...",
+            help="Mandatory: select the broker/platform where this transaction took place.",
+            key=plat_key
+        )
+        if not platform_options:
+            st.warning("⚠️ No platforms found. Add platforms in 'Build Portfolio -> Manage Platform' first.")
+
     with col2:
         transaction_type = st.radio(
             "Transaction Type",
@@ -532,14 +605,18 @@ with container:
         
         sell_all = False
         current_qty = 0.0
-        if transaction_type == "Sell" and open_transactions:
+        if transaction_type == "Sell" and open_transactions and selected_platform:
             current_qty = sum(
                 float(tx.get("Qty", 0))
                 for tx in open_transactions
-                if tx.get("Portfolio") == selected_portfolio and tx.get("Symbol") == selected_symbol
+                if tx.get("Portfolio") == selected_portfolio
+                and tx.get("Symbol") == selected_symbol
+                and str(tx.get("Platform") or "").strip().lower() == selected_platform.strip().lower()
             )
             if current_qty > 0:
                 sell_all = st.checkbox(f"Sell All ({current_qty:.4f} available)", key=f"sell_{st.session_state['tx_form_key']}")
+            else:
+                st.caption(f"0.0000 available in `{selected_portfolio}` on `{selected_platform}`.")
 
     with col1:
         qty_key = f"qty_{st.session_state['tx_form_key']}"
@@ -598,6 +675,8 @@ if submitted:
         st.error("Cannot add transaction without an available asset symbol.")
     elif not selected_symbol:
         st.error("Please select an asset symbol.")
+    elif not selected_platform:
+        st.error("Platform is a mandatory field. Please select a Platform.")
     else:
         # Format the date properly for the DB as YYYY-MM-DD
         formatted_date = transaction_date.strftime("%Y-%m-%d")
@@ -620,7 +699,8 @@ if submitted:
                     date=formatted_date,
                     portfolio=selected_portfolio,
                     buy_avg_local=local_val,
-                    buy_avg_usd=usd_val
+                    buy_avg_usd=usd_val,
+                    platform=selected_platform
                 )
             else:
                 success = db.process_sell_transaction(
@@ -630,14 +710,17 @@ if submitted:
                     sell_date=formatted_date,
                     portfolio=selected_portfolio,
                     sell_avg_local=local_val,
-                    sell_avg_usd=usd_val
+                    sell_avg_usd=usd_val,
+                    platform=selected_platform
                 )
             
         if success:
             st.session_state["last_selected_portfolio"] = selected_portfolio
+            st.session_state["last_selected_platform"] = selected_platform
             st.session_state["last_transaction_date"] = transaction_date
+            st.cache_data.clear()
             asset_display_name = stock_name_map.get(selected_symbol, selected_symbol)
-            st.success(f"Successfully recorded {transaction_type} of {quantity} {asset_display_name} @ ₹{price}")
+            st.success(f"Successfully recorded {transaction_type} of {quantity} {asset_display_name} ({selected_platform}) @ ₹{price}")
             time.sleep(1.5)
             st.session_state["tx_form_key"] += 1
             st.rerun()
