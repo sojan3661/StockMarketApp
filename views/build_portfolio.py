@@ -29,6 +29,18 @@ from Config.data_cache import get_global_app_data, refresh_all_data
 
 app_data = get_global_app_data()
 plans = app_data.get("investment_plan", [])
+platforms_data = app_data.get("platforms", [])
+platform_options = sorted(
+    {str(p.get("Name", "")).strip() for p in platforms_data if p.get("Name") and str(p.get("Name", "")).strip()},
+    key=str.lower
+)
+
+
+def _parse_platforms(val):
+    """Parse a comma-separated Platform string into a list of stripped platform names."""
+    if val is None or (isinstance(val, float) and pd.isna(val)):
+        return []
+    return [part.strip() for part in str(val).split(",") if part.strip()]
     
 # Convert to DataFrame for easier handling
 if plans:
@@ -142,7 +154,16 @@ with st.container():
     with col2:
         new_months = st.number_input("Number of Months", min_value=0, step=1, value=0, key="new_plan_months")
         new_desc = st.text_input("Description", placeholder="Optional notes about this portfolio", key="new_plan_desc")
-        new_platform = st.text_input("Platform", placeholder="Optional platform name", key="new_plan_platform")
+        if "new_plan_platform" in st.session_state:
+            st.session_state["new_plan_platform"] = [
+                p for p in st.session_state["new_plan_platform"] if p in platform_options
+            ]
+        new_platform = st.multiselect(
+            "Platform",
+            options=platform_options,
+            placeholder="Optional: select platform(s)",
+            key="new_plan_platform"
+        )
         
     btn_col1, btn_col2, _ = st.columns([1.2, 1.2, 3.6])
     with btn_col1:
@@ -164,13 +185,15 @@ with st.container():
             final_rel_port = new_related_port if (new_has_dep and existing_portfolio_names) else None
             final_target_pct = new_target_pct if (new_has_dep and existing_portfolio_names) else None
             
+            new_platform_str = ", ".join(new_platform) if new_platform else None
+
             success = db.upsert_investment_plan(
                 portfolio=name_clean,
                 current_invested=new_invested,
                 monthly_sip=new_sip if new_sip > 0 else None,
                 num_months=new_months if new_months > 0 else None,
                 description=new_desc.strip() if new_desc else None,
-                platform=new_platform.strip() if new_platform else None,
+                platform=new_platform_str,
                 target=final_target,
                 related_portfolio=final_rel_port,
                 target_percentage=final_target_pct
@@ -738,10 +761,22 @@ else:
                             value=str(row.get("Description") or "") if pd.notna(row.get("Description")) else "",
                             key=f"edit_desc_{port_id}"
                         )
-                        edit_platform = st.text_input(
+                        existing_edit_platforms = _parse_platforms(row.get("Platform"))
+                        edit_platform_options = sorted(
+                            set(platform_options) | set(existing_edit_platforms),
+                            key=str.lower
+                        )
+                        edit_plat_key = f"edit_plat_{port_id}"
+                        if edit_plat_key in st.session_state:
+                            st.session_state[edit_plat_key] = [
+                                p for p in st.session_state[edit_plat_key] if p in edit_platform_options
+                            ]
+                        edit_platform = st.multiselect(
                             "Platform",
-                            value=str(row.get("Platform") or "") if pd.notna(row.get("Platform")) else "",
-                            key=f"edit_plat_{port_id}"
+                            options=edit_platform_options,
+                            default=existing_edit_platforms,
+                            placeholder="Optional: select platform(s)",
+                            key=edit_plat_key
                         )
                     
                     edit_submitted = st.button("Update Plan", type="primary", key=f"btn_edit_submit_{port_id}")
@@ -756,6 +791,7 @@ else:
                             final_target = edit_calc_target if (edit_has_dep and selectable_ports) else (edit_target if edit_target > 0 else None)
                             final_rel_port = edit_related_port if (edit_has_dep and selectable_ports) else None
                             final_target_pct = edit_target_pct if (edit_has_dep and selectable_ports) else None
+                            edit_platform_str = ", ".join(edit_platform) if edit_platform else None
                             
                             if new_name_clean != port_id:
                                 success, msg = db.update_portfolio_name(
@@ -765,7 +801,7 @@ else:
                                     monthly_sip=edit_sip if edit_sip > 0 else None,
                                     num_months=edit_months if edit_months > 0 else None,
                                     description=edit_desc if edit_desc else None,
-                                    platform=edit_platform if edit_platform else None,
+                                    platform=edit_platform_str,
                                     target=final_target,
                                     related_portfolio=final_rel_port,
                                     target_percentage=final_target_pct
@@ -783,7 +819,7 @@ else:
                                     monthly_sip=edit_sip if edit_sip > 0 else None,
                                     num_months=edit_months if edit_months > 0 else None,
                                     description=edit_desc if edit_desc else None,
-                                    platform=edit_platform if edit_platform else None,
+                                    platform=edit_platform_str,
                                     target=final_target,
                                     related_portfolio=final_rel_port,
                                     target_percentage=final_target_pct

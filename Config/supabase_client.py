@@ -742,11 +742,14 @@ class SupabaseClient:
                         break
             
             if target_plan and target_plan.get("Platform"):
-                target_platform = str(target_plan.get("Platform")).strip().lower()
+                def _parse_platform_set(val):
+                    return {part.strip().lower() for part in str(val).split(",") if part.strip()}
+
+                target_platforms = _parse_platform_set(target_plan.get("Platform"))
                 same_platform_portfolios = [
                     p.get("Portfolio") for p in plans
-                    if p.get("Platform") and str(p.get("Platform")).strip().lower() == target_platform
-                ]
+                    if p.get("Platform") and (target_platforms & _parse_platform_set(p.get("Platform")))
+                ] or [target_portfolio]
             else:
                 same_platform_portfolios = [target_portfolio]
 
