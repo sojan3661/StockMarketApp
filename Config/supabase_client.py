@@ -1108,6 +1108,39 @@ class SupabaseClient:
             st.error(f"Error updating transactions portfolio: {e}")
             return False
 
+    def update_transactions_platform(self, tx_ids, new_platform):
+        """Updates the Platform column for multiple transactions by their IDs."""
+        if not tx_ids:
+            return True
+        headers = self._get_headers()
+        if not headers:
+            return False
+
+        clean_platform = str(new_platform).strip() if new_platform else ""
+        if not clean_platform:
+            st.error("Platform is required.")
+            return False
+
+        data = {"Platform": clean_platform}
+        batch_size = 100
+        try:
+            for idx in range(0, len(tx_ids), batch_size):
+                batch_ids = tx_ids[idx:idx + batch_size]
+                id_str = ",".join(str(tid) for tid in batch_ids)
+                endpoint = f"{self.url}/rest/v1/Transactions?id=in.({id_str})"
+                response = requests.patch(endpoint, headers=headers, json=data)
+                response.raise_for_status()
+            return True
+        except requests.exceptions.HTTPError:
+            if response.status_code in (401, 403):
+                st.error("Error: RLS policy blocked updating transaction platform.")
+            else:
+                st.error(f"Error updating transactions platform: HTTP {response.status_code} - {response.text}")
+            return False
+        except Exception as e:
+            st.error(f"Error updating transactions platform: {e}")
+            return False
+
 
     # ==========================================
     # INVESTMENT PLAN API METHODS

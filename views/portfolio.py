@@ -220,6 +220,166 @@ def _build_allocation_pie(grouped_df, label_col, value_col, *, hole=0.4, height=
     return fig
 
 
+def _build_tx_rows(transactions, use_usd, *, include_portfolio=False, plain_status=False, include_platform=False):
+    """Build formatted transaction dictionaries sorted newest-first."""
+    tx_rows = []
+    for tx in transactions:
+        sym = tx.get("Symbol", "")
+        name = stocks_map.get(sym, {}).get("Name", sym) if sym else "-"
+        country = (stocks_map.get(sym, {}).get("Country") or "INDIA").upper() if sym else "INDIA"
+        qty = float(tx.get("Qty", 0.0) or 0.0)
+
+        b_date = tx.get("BuyDate")
+        b_date_str = pd.to_datetime(b_date).strftime("%d-%b-%Y") if b_date and not pd.isna(b_date) else "-"
+        buy_avg = float(tx.get("BuyAvg", 0.0) or 0.0)
+        buy_val = float(tx.get("BuyValue", 0.0) or (buy_avg * qty))
+
+        s_date = tx.get("SellDate")
+        s_date_str = pd.to_datetime(s_date).strftime("%d-%b-%Y") if s_date and not pd.isna(s_date) else "-"
+        s_avg = float(tx.get("SellAvg", 0.0) or 0.0) if s_date and not pd.isna(s_date) else None
+        s_val = float(tx.get("SellValue", 0.0) or ((s_avg or 0.0) * qty)) if s_date and not pd.isna(s_date) else None
+
+        is_open = (
+            (s_date is None or s_date == "" or (isinstance(s_date, float) and pd.isna(s_date))) and
+            (tx.get("SellAvg") is None or tx.get("SellAvg") == "" or (isinstance(tx.get("SellAvg"), float) and pd.isna(tx.get("SellAvg"))))
+        )
+
+        if use_usd:
+            disp_buy_price  = convert_price(buy_avg, country, currency_pairs_map, fx_rates)
+            disp_buy_val    = float(tx.get("BuyValueUSD") or (disp_buy_price * qty))
+            disp_sell_price = convert_price(s_avg, country, currency_pairs_map, fx_rates) if s_avg is not None else 0.0
+            disp_sell_val   = float(tx.get("SellValueUSD") or (disp_sell_price * qty)) if s_val is not None else 0.0
+        else:
+            disp_buy_price  = buy_avg
+            disp_buy_val    = buy_val
+            disp_sell_price = s_avg if s_avg is not None else 0.0
+            disp_sell_val   = s_val if s_val is not None else 0.0
+
+        status_str = ("Open" if is_open else "Sold") if plain_status else ("🟢 Open" if is_open else "🔴 Sold")
+        row_dict = {
+            "id": tx.get("id"),
+            "Buy Date": b_date_str,
+            "Symbol": sym,
+            "Name": name,
+            "Quantity": qty,
+            "Buy Price": disp_buy_price,
+            "Buy Value": disp_buy_val,
+            "Sell Date": s_date_str,
+            "Sell Price": disp_sell_price,
+            "Sell Value": disp_sell_val,
+            "Status": status_str,
+            "_sort_date": str(b_date or s_date or ""),
+        }
+        if include_platform:
+            row_dict["Platform"] = tx.get("Platform") or "-"
+        if include_portfolio:
+            row_dict["Portfolio"] = tx.get("Portfolio", "-")
+        tx_rows.append(row_dict)
+
+    tx_rows.sort(key=lambda r: r["_sort_date"], reverse=True)
+    return tx_rows
+
+
+@st.dialog("📥 Download Transactions", width="large")
+def show_download_transactions_dialog(port_name, port_all_tx, use_usd, currency_symbol):
+    st.caption(f"Portfolio: **{port_name}** — Choose one or more assets to export their transactions as CSV.")
+
+    asset_symbols = sorted(
+        {str(tx.get("Symbol", "")).strip() for tx in (port_all_tx or []) if tx.get("Symbol")},
+        key=lambda sym: (stocks_map.get(sym, {}).get("Name") or sym).lower()
+    )
+
+    if not asset_symbols:
+        st.info(f"No transactions found for {port_name}.")
+        return
+
+    ctrl_col1, ctrl_col2 = st.columns([1.2, 2])
+    with ctrl_col1:
+        select_all_assets = st.checkbox(
+            "Select All Assets",
+            value=False,
+            key=f"dl_tx_select_all_{port_name}"
+        )
+    with ctrl_col2:
+        status_filter = st.radio(
+            "Transaction Status",
+            options=["All", "Open", "Sold"],
+            horizontal=True,
+            key=f"dl_tx_status_{port_name}"
+        )
+
+    selected_syms = st.multiselect(
+        "Choose Assets",
+        options=asset_symbols,
+        default=asset_symbols if select_all_assets else [],
+        format_func=lambda sym: f"{stocks_map.get(sym, {}).get('Name', sym)} ({sym})",
+        placeholder="Select one or more assets...",
+        key=f"dl_tx_assets_{port_name}_{select_all_assets}"
+    )
+
+    if not selected_syms:
+        st.info("👆 Select at least one asset above to preview and download its transactions.")
+        st.download_button(
+            label="📥 Download Transactions CSV",
+            data=b"",
+            file_name=f"{port_name.replace(' ', '_')}_transactions.csv",
+            mime="text/csv",
+            type="primary",
+            disabled=True,
+            use_container_width=True,
+            key=f"dl_tx_csv_disabled_{port_name}"
+        )
+        return
+
+    selected_set = set(selected_syms)
+    filtered_txs = [tx for tx in port_all_tx if str(tx.get("Symbol", "")).strip() in selected_set]
+    tx_rows = _build_tx_rows(
+        filtered_txs,
+        use_usd,
+        include_portfolio=True,
+        plain_status=True,
+        include_platform=True
+    )
+
+    if status_filter != "All":
+        tx_rows = [r for r in tx_rows if r["Status"] == status_filter]
+
+    if not tx_rows:
+        st.warning(f"No {status_filter.lower()} transactions found for the selected asset(s).")
+        return
+
+    export_cols = [
+        "Buy Date", "Portfolio", "Platform", "Symbol", "Name",
+        "Quantity", "Buy Price", "Buy Value", "Sell Date", "Sell Price", "Sell Value", "Status"
+    ]
+    df_export = pd.DataFrame(tx_rows)[export_cols]
+
+    st.caption(f"Found **{len(df_export)}** transaction(s) across **{len(selected_syms)}** selected asset(s).")
+    st.dataframe(
+        df_export,
+        use_container_width=True,
+        hide_index=True,
+        column_config={
+            "Quantity":   st.column_config.NumberColumn(format="%.4f"),
+            "Buy Price":  st.column_config.NumberColumn(format=f"{currency_symbol} %.2f"),
+            "Buy Value":  st.column_config.NumberColumn(format=f"{currency_symbol} %.2f"),
+            "Sell Price": st.column_config.NumberColumn(format=f"{currency_symbol} %.2f"),
+            "Sell Value": st.column_config.NumberColumn(format=f"{currency_symbol} %.2f"),
+        }
+    )
+
+    csv_bytes = df_export.to_csv(index=False).encode("utf-8")
+    st.download_button(
+        label=f"📥 Download Selected Transactions CSV ({len(df_export)} rows)",
+        data=csv_bytes,
+        file_name=f"{port_name.replace(' ', '_')}_selected_transactions.csv",
+        mime="text/csv",
+        type="primary",
+        use_container_width=True,
+        key=f"dl_tx_csv_btn_{port_name}"
+    )
+
+
 # -----------------------------------------------
 # Merged Data Dialog
 # -----------------------------------------------
@@ -903,58 +1063,13 @@ else:
                         st.info(f"No transactions found for {port_name}.")
                         return
 
-                    tx_rows = []
-                    for tx in port_all_tx:
-                        sym = tx.get("Symbol", "")
-                        name = stocks_map.get(sym, {}).get("Name", sym) if sym else "-"
-                        country = (stocks_map.get(sym, {}).get("Country") or "INDIA").upper() if sym else "INDIA"
-                        qty = float(tx.get("Qty", 0.0) or 0.0)
-
-                        b_date = tx.get("BuyDate")
-                        b_date_str = pd.to_datetime(b_date).strftime("%d-%b-%Y") if b_date and not pd.isna(b_date) else "-"
-                        buy_avg = float(tx.get("BuyAvg", 0.0) or 0.0)
-                        buy_val = float(tx.get("BuyValue", 0.0) or (buy_avg * qty))
-
-                        s_date = tx.get("SellDate")
-                        s_date_str = pd.to_datetime(s_date).strftime("%d-%b-%Y") if s_date and not pd.isna(s_date) else "-"
-                        s_avg = float(tx.get("SellAvg", 0.0) or 0.0) if s_date and not pd.isna(s_date) else None
-                        s_val = float(tx.get("SellValue", 0.0) or ((s_avg or 0.0) * qty)) if s_date and not pd.isna(s_date) else None
-
-                        is_open = (
-                            (s_date is None or s_date == "" or (isinstance(s_date, float) and pd.isna(s_date))) and
-                            (tx.get("SellAvg") is None or tx.get("SellAvg") == "" or (isinstance(tx.get("SellAvg"), float) and pd.isna(tx.get("SellAvg"))))
-                        )
-
-                        if use_usd:
-                            disp_buy_price  = convert_price(buy_avg, country, currency_pairs_map, fx_rates)
-                            disp_buy_val    = float(tx.get("BuyValueUSD") or (disp_buy_price * qty))
-                            disp_sell_price = convert_price(s_avg, country, currency_pairs_map, fx_rates) if s_avg is not None else 0.0
-                            disp_sell_val   = float(tx.get("SellValueUSD") or (disp_sell_price * qty)) if s_val is not None else 0.0
-                        else:
-                            disp_buy_price  = buy_avg
-                            disp_buy_val    = buy_val
-                            disp_sell_price = s_avg if s_avg is not None else 0.0
-                            disp_sell_val   = s_val if s_val is not None else 0.0
-
-                        row_dict = {
-                            "id": tx.get("id"),
-                            "Buy Date": b_date_str,
-                            "Symbol": sym,
-                            "Name": name,
-                            "Quantity": qty,
-                            "Buy Price": disp_buy_price,
-                            "Buy Value": disp_buy_val,
-                            "Sell Date": s_date_str,
-                            "Sell Price": disp_sell_price,
-                            "Sell Value": disp_sell_val,
-                            "Status": "🟢 Open" if is_open else "🔴 Sold",
-                            "_sort_date": str(b_date or s_date or ""),
-                        }
-                        if port_name == "Overall Portfolio":
-                            row_dict["Portfolio"] = tx.get("Portfolio", "-")
-                        tx_rows.append(row_dict)
-
-                    tx_rows.sort(key=lambda r: r["_sort_date"], reverse=True)
+                    tx_rows = _build_tx_rows(
+                        port_all_tx,
+                        use_usd,
+                        include_portfolio=(port_name == "Overall Portfolio"),
+                        plain_status=False,
+                        include_platform=False,
+                    )
 
                     open_c = sum(1 for r in tx_rows if r["Status"] == "🟢 Open")
                     sold_c = len(tx_rows) - open_c
@@ -1018,6 +1133,13 @@ else:
             if df.empty:
                 if port_all_tx:
                     st.info(f"No open asset positions found for {port_name}.")
+                    if st.button(f"📥 Download Transactions", key=f"btn_dl_tx_empty_{port_name}_{i}"):
+                        show_download_transactions_dialog(
+                            port_name=port_name,
+                            port_all_tx=port_all_tx,
+                            use_usd=use_usd,
+                            currency_symbol=currency_symbol,
+                        )
                     render_transactions_view()
                 else:
                     st.info(f"No assets or transactions found for {port_name}.")
@@ -1087,14 +1209,32 @@ else:
 
             st.divider()
 
-            # ---- Download button ----
-            csv = df.to_csv(index=False).encode('utf-8')
-            st.download_button(
-                label=f"📥 Download {port_name} Portfolio as CSV",
-                data=csv,
-                file_name=f"{port_name.replace(' ', '_')}_portfolio.csv",
-                mime="text/csv",
-            )
+            # ---- Download buttons ----
+            dl_col1, dl_col2, _ = st.columns([1.2, 1.2, 2.6])
+            with dl_col1:
+                csv = df.to_csv(index=False).encode('utf-8')
+                st.download_button(
+                    label=f"📥 Download {port_name} Portfolio as CSV",
+                    data=csv,
+                    file_name=f"{port_name.replace(' ', '_')}_portfolio.csv",
+                    mime="text/csv",
+                    use_container_width=True,
+                    key=f"dl_portfolio_csv_{port_name}_{i}",
+                )
+            with dl_col2:
+                if st.button(
+                    "📥 Download Transactions",
+                    use_container_width=True,
+                    disabled=not port_all_tx,
+                    key=f"btn_dl_tx_{port_name}_{i}",
+                    help="Select assets and download their transactions as CSV",
+                ):
+                    show_download_transactions_dialog(
+                        port_name=port_name,
+                        port_all_tx=port_all_tx,
+                        use_usd=use_usd,
+                        currency_symbol=currency_symbol,
+                    )
 
             # ---- Asset View Rendering (Conditional Tabs / Single View) ----
             stocks_df = df[df["Asset Type"] == "Stock"].reset_index(drop=True)
